@@ -1,13 +1,26 @@
 //! Frontmatter schema validation (M4) — invalid entries are rejected, not stored.
 
+use crate::config::is_safe_path_component;
 use crate::errors::{CairnError, Result};
 use crate::knowledge::model::Entry;
 use crate::knowledge::{CATEGORIES, KNOWLEDGE_CLASSES, LAYERS, MATURITIES, POLARITIES, TYPES};
+use chrono::NaiveDate;
+
+pub fn is_reserved_entry_id(id: &str) -> bool {
+    matches!(
+        id.to_ascii_lowercase().as_str(),
+        "catalog" | "knowledge-catalog"
+    )
+}
 
 pub fn iter_errors(entry: &Entry) -> Vec<String> {
     let mut e = Vec::new();
     if entry.id.is_empty() {
         e.push("missing id".to_string());
+    } else if entry.id.len() > 220 || !is_safe_path_component(&entry.id) {
+        e.push("id must be a safe path component: portable ASCII, at most 220 bytes".to_string());
+    } else if is_reserved_entry_id(&entry.id) {
+        e.push("id uses a reserved generated catalog name".to_string());
     }
     if entry.title.is_empty() {
         e.push("missing title".to_string());
@@ -42,9 +55,25 @@ pub fn iter_errors(entry: &Entry) -> Vec<String> {
             entry.layer
         ));
     }
+    if let Some(last_referenced) = &entry.evidence.last_referenced {
+        let canonical = NaiveDate::parse_from_str(last_referenced, "%Y-%m-%d")
+            .ok()
+            .map(|date| date.format("%Y-%m-%d").to_string());
+        if canonical.as_deref() != Some(last_referenced.as_str()) {
+            e.push("evidence.last_referenced must use YYYY-MM-DD with a valid date".to_string());
+        }
+    }
     // cross-field rules
     if entry.category == "biz" && entry.domain.as_deref().unwrap_or("").is_empty() {
         e.push("biz knowledge requires a domain".to_string());
+    }
+    if let Some(domain) = entry.domain.as_deref().filter(|domain| !domain.is_empty()) {
+        if domain.len() > 220 || !is_safe_path_component(domain) {
+            e.push(
+                "domain must be a safe path component: portable ASCII, at most 220 bytes"
+                    .to_string(),
+            );
+        }
     }
     if entry.category == "tech" && !entry.domain.as_deref().unwrap_or("").is_empty() {
         e.push("tech knowledge must not set a domain".to_string());
@@ -189,5 +218,20 @@ mod tests {
             &e,
             "guideline_polarity is only valid for type=guideline"
         ));
+
+        // storage path components must never steer a write outside the KB root
+        let mut e = valid_tech();
+        e.id = "TK-../../outside".to_string();
+        assert!(has(&e, "safe path component"));
+
+        let mut e = valid_biz();
+        e.domain = Some("../../../outside".to_string());
+        assert!(has(&e, "safe path component"));
+
+        for invalid_date in ["2026-7-01", "2026-99-99"] {
+            let mut e = valid_tech();
+            e.evidence.last_referenced = Some(invalid_date.to_string());
+            assert!(has(&e, "last_referenced must use YYYY-MM-DD"));
+        }
     }
 }

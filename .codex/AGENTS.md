@@ -1,12 +1,28 @@
-# cairnkit for Codex — supplement
+# cairnkit for Codex — project-profile supplement
 
-Supplements the root `AGENTS.md` cairnkit block with Codex-specific notes.
+The installed `cairnkit` plugin is skills-only. Its bundled `cairnkit` and
+`workflow-orchestrator` skills are the default runtime path; custom Codex profiles are neither
+plugin components nor runtime dependencies.
 
-- **Role agents** are installed as `~/.codex/agents/<role>.toml` (product, tech, architect-be/-fe,
-  dev, verify, visual, archiver, doc-collector, codebase-profiler, knowledge-builder), each with its
-  own reasoning effort, sandbox, and `developer_instructions` (the role mandate). The parent
-  orchestrator **dispatches** the stage's role agent — real role isolation, like Claude Code's
-  Task sub-agents. Requires `multi_agent = true` (see config.toml).
-- **Full role mandates** are mirrored at `~/.codex/cairnkit/roles/<role>.md`.
-- **Commands** are installed as Codex prompts named `cairnkit-*` (e.g. `cairnkit-flow-run`).
-- The `cairn` binary is the only writer of state; honour gates (exit 3) and CLARIFY pauses.
+The `.codex/agents/*.toml` files in this repository are optional development profiles, usable
+only while developing cairnkit itself. Each reads its complete mandate from this repository's
+`agents/<role>.md`; if that source is missing, it must stop rather than use a copied or global
+mandate.
+
+For a workflow role, use a named role only when the host explicitly exposes that named role as a
+cairnkit-bundled capability. Otherwise dispatch a fresh generic `worker` with the full bundled
+mandate and stage context. The worker inherits the parent sandbox; if it cannot write the required
+artifact, stop and report the blocker. Artifacts must be regular, non-symlink, non-empty files; the
+engine revalidates their fixed directory chain before advancing. The `cairn` CLI is the only writer
+of workflow state.
+
+Knowledge source reads reject symlinked directory chains and leaves. Shared contributions enter as
+draft L3; maturity is re-derived from the shared baseline and current-project evidence. Explicit
+publication audits the live push destination and pinned local object graph, never an untrusted Git
+replacement view.
+
+Before a workflow run, follow `commands/flow-run.md`: inspect `state show` whenever `has_run` is
+true. A prior `DONE` run starts the next unique run with `state new`; an active non-DONE run resumes
+only its original intent. If the invocation is a distinct new task, stop for an explicit choice
+before `state new --force`, and never substitute the new request into the active run. Include the
+current path mode in every isolated worker dispatch.

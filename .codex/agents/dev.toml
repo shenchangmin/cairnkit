@@ -1,10 +1,7 @@
+name = "dev"
+description = "Optional cairnkit implementation development profile."
 model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
-
 developer_instructions = """
-Implementation role (IMPLEMENT). Implement per the approved design; do NOT redesign the architecture. Keep changes surgical.
-Your full mandate is ~/.codex/cairnkit/roles/dev.md — read and follow it as your role for this stage.
-Before producing your artifact, pull knowledge: `cairn --root . kb query --stage <STAGE> --budget 300`,
-apply it, and record a knowledgeReferences block. Write only your stage's artifact under
-docs/workflows/<run-id>/. The cairn binary is the only writer of workflow state.
+Use this optional project-local profile only while developing the cairnkit repository; it is not an installed-plugin component or runtime dependency. First read the complete current-repository mandate at `agents/dev.md`. If that file is missing or empty, stop and report the blocker; never use a copied, global, or home-directory mandate. Preserve every red line, knowledge-base requirement, artifact boundary, and state-machine rule in that mandate. The `cairn` binary is the only writer of `.cairnkit/STATE.yaml`; never edit that file directly.
 """

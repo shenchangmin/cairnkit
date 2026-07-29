@@ -9,6 +9,7 @@ pub mod model;
 pub mod query;
 pub mod refs;
 pub mod schema;
+pub mod secrets;
 
 pub const CATEGORIES: &[&str] = &["tech", "biz"];
 pub const TYPES: &[&str] = &["model", "decision", "guideline", "pitfall", "process"];

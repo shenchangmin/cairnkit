@@ -1,14 +1,18 @@
 # Using & verifying cairnkit
 
-There are **two tiers** you can exercise:
+There are **three tiers** you can exercise:
 
-- **Tier A — the deterministic engine (no Claude Code needed).** The `cairn` binary — the
+- **Tier A — the deterministic engine (no agent harness needed).** The `cairn` binary — the
   16-stage state machine, knowledge model/index/query, lifecycle, the cross-project Git
-  knowledge repo, notifications, import, `/evolve` — runs from the CLI and is fully testable on
+  knowledge repo, notifications, import, and self-evolution — runs from the CLI and is fully testable on
   its own. This is most of the value and you can verify it right now.
 - **Tier B — the full plugin inside Claude Code.** Installs the commands/agents/skill so the
-  orchestrator dispatches role sub-agents end-to-end (`/flow-run`, `/flow-import`, `/evolve`).
+  orchestrator dispatches role sub-agents end-to-end (`/cairnkit:flow-run`,
+  `/cairnkit:flow-import`, `/cairnkit:evolve`).
   This validates the one thing the CLI can't: the model driving the loop.
+- **Tier C — the native Codex plugin.** Installs the same skills through Codex's plugin
+  marketplace; in a new session, `$cairnkit:cairnkit` routes initialization, runs, and status
+  requests.
 
 One-time build (needs the Rust toolchain — [rustup.rs](https://rustup.rs)):
 
@@ -32,11 +36,11 @@ lifecycle, Git repo, evolve safety invariant, etc.).
 
 ## 1. See a full workflow run (state machine)
 
-The orchestrator normally drives this in Claude Code; here you drive it by hand to see the
-mechanics. A one-shot demo script walks INIT → DONE:
+The orchestrator normally drives this through the Claude Code or Codex plugin; here you drive it
+by hand to see the mechanics. A one-shot demo script walks INIT → DONE:
 
 ```bash
-CAIRN_PY=$PY ./scripts/demo-run.sh lite     # try also: full, single
+./scripts/demo-run.sh lite                  # try also: full, single, tooling
 ```
 
 You'll see the run move through the stages, auto-pause at each `CLARIFY_*` (and the script
@@ -55,7 +59,6 @@ YAML
 cairn --root . config show                         # is the project initialised?
 cairn --root . state init --run-id 2026-06-25-x    # start a run
 cairn --root . state show                          # stage=INIT
-cairn --root . intent classify --text "fix a typo" # -> suggests "single"
 cairn --root . state advance                       # INIT -> INTENT_GATE
 cairn --root . state set-path-mode lite            # choose the route
 cairn --root . state advance                       # -> ANALYSE_PRODUCT
@@ -69,6 +72,10 @@ cairn --root . state advance ; echo "exit=$?"      # exit=3 (needs approval)
 cairn --root . state approve-clarify
 cairn --root . state advance                       # proceeds
 ```
+
+The two commands are deliberately separate engine operations. The plugin runs the second one
+immediately after approval; if a session stops between them, it sees the recorded approval and
+advances once on resume rather than asking again.
 
 What you're verifying: **files are the only state** (kill your shell, `state show` resumes
 exactly where you were), **gates are hard** (missing artifact → exit 3, no skipping),
@@ -101,7 +108,7 @@ type: decision
 guideline_polarity: null
 maturity: draft
 knowledge_class: causal
-layer: L1
+layer: L3
 tags: [pagination, mysql, performance]
 applicable_phases: [ARCHITECT_BACKEND]
 evidence:
@@ -148,30 +155,54 @@ Lint never auto-resolves a content contradiction — it surfaces it for a mainta
 ## 4. Cross-project Git knowledge repo (the moat itself)
 
 ```bash
-# a shared knowledge repo is an independent git repo:
-mkdir /tmp/team-kb && cd /tmp/team-kb && git init -q && git config user.email t@t.t && git config user.name t
-$PY - <<PYEOF
-from pathlib import Path
-from cairnkit.knowledge import kbrepo
-kbrepo.init_repo(Path("."))
-PYEOF
-git add -A && git commit -qm init
-
-# point a project at it, then push/stats/promote via the CLI:
+# Point the project at an independent shared knowledge repo, then initialize it via the CLI:
 cd /tmp/ck-demo
 cat >> cairnkit.yaml <<'YAML'
 knowledge_repo:
   local: /tmp/team-kb
 YAML
-cp docs/knowledge/tech-wiki/TK-001.md /tmp/team-kb/tech-wiki/   # (drop an entry in)
-cairn --root . kbrepo push --message "add TK-001"      # commit (degrades gracefully w/o remote)
-cairn --root . knowledge stats                         # health report, zero DB
+cairn --root . kbrepo init
+git -C /tmp/team-kb config user.email t@t.t
+git -C /tmp/team-kb config user.name t
+
+# Bridge workflow knowledge, explicitly promote it after review, then publish:
+cairn --root . kbrepo sync-in                          # local-config-only ff pull + hydrate local KB
+cairn --root . kbrepo sync-out                         # contribute safely; no commit or push
 cairn --root . kbrepo promote --id TK-001 --to L1      # L3 -> L1 (only L3 promotable; never overwrites)
+cairn --root . kbrepo push --message "promote TK-001"  # explicit commit/push after credential review
+cairn --root . knowledge stats                         # health report, zero DB
 ```
+
+New extraction always lands at project layer L3. `sync-out` may stage that L3 entry in the shared
+checkout for review, but `sync-in` exposes only reviewed L1/L2 (or team-convention L0-T) entries to
+other projects. A project cannot inject a new reviewed layer or override the shared checkout's
+layer. The engine sanitizes new contribution attribution and re-derives requested maturity changes
+from the shared baseline plus reference evidence explicitly attributed to the current project;
+project-authored `by: system` events are not authority, authoritative duplicate history events are
+preserved, and reference dates must be canonical valid `YYYY-MM-DD` values. `sync-in`, `sync-out`,
+index generation, extraction, conflict staging, and promotion use atomic file replacement, reject
+case-aliased path prefixes, and roll back earlier file changes if a later write fails. IDs, domains,
+and shared knowledge paths use portable ASCII filename components.
+`sync-out` never overwrites a divergent entry; it stages the local candidate under
+`contributions/conflicts/`. Both directions inspect paths plus raw content, decoded JSON/YAML
+values, and JSON/YAML string escapes,
+including unknown frontmatter fields, and block common credential patterns without printing their
+values; this is a guardrail, not a
+general-purpose secret scanner. A repository without a remote remains a fully usable local shared
+checkout. `sync-in` fast-forwards only the current branch's upstream and fetch URL resolved from
+checkout-local Git config. Local paths become literal absolute operands; matching URL rewrites and
+remote/alias reinterpretation are rejected, and no remote file names are returned.
+An explicit `kbrepo push` rejects unresolved, shallow, grafted, or replace-ref history; audits
+every actual outgoing commit, full tree, and metadata from the live tip of one push URL resolved
+only from checkout-local Git config; clears inherited repository-binding Git variables; rejects
+matching URL rewrites and remote/alias reinterpretation; disables hooks and automatic tag
+following; pins the audited local object ID; and updates only the current
+branch under a remote-tip lease. After a remote failure, rerun it to publish the already validated
+local commit; no extra dirty change is required.
 
 ---
 
-## 5. /evolve (self-improvement, never auto-applied)
+## 5. `/cairnkit:evolve` / CLI self-improvement (never auto-applied)
 
 ```bash
 cd /tmp/ck-demo
@@ -182,7 +213,7 @@ cairn --root . evolve list --state applied
 ```
 
 The CLI **cannot** edit `agents/` or `rules/` — applying a change is a human edit you make
-before recording the decision. That guarantee is structural (see `cairnkit/evolve.py`).
+before recording the decision. That guarantee is structural (see `src/evolve.rs`).
 
 ---
 
@@ -203,16 +234,34 @@ This is the real end-to-end where the model drives the loop and dispatches role 
 
 1. Add this repo as a plugin marketplace and install it (the plugin manifest is in
    `.claude-plugin/`). In Claude Code: add the local marketplace, then install `cairnkit`.
-2. Make sure the `cairnkit` package is importable where you run (`pip install -e .` in the repo,
-   or otherwise on `PYTHONPATH`).
-3. In a test project: `/team-init`, then `/flow-run add a small feature`.
-4. Watch the orchestrator (skill `workflow-orchestrator`) read STATE, dispatch the per-stage
+2. In a test project: `/cairnkit:team-init`, then
+   `/cairnkit:flow-run add a small feature`.
+3. Watch the orchestrator (skill `workflow-orchestrator`) read STATE, dispatch the per-stage
    agent (`product`, `tech`, `architect-be`, …), write each artifact, and advance — pausing at
-   CLARIFY for your approval. Other commands: `/flow-status`, `/flow-import`, `/knowledge`,
-   `/evolve`, `/evolve:apply`.
+   CLARIFY for your approval. Other commands: `/cairnkit:flow-status`,
+   `/cairnkit:flow-import`, `/cairnkit:knowledge`, `/cairnkit:evolve`,
+   `/cairnkit:evolve-apply`.
 
-This is the only part not covered by the test suite (the model-driven sub-agent dispatch);
-running one `/flow-run` confirms it.
+Model-driven sub-agent dispatch is the part not covered by the deterministic engine tests;
+running one `/cairnkit:flow-run` confirms the Claude Code adapter end to end.
+
+---
+
+## 8. Tier C — run it as a native Codex plugin
+
+The `cairn` binary must already be on PATH. Add this checkout as a marketplace using its absolute
+path, install the plugin, then start a new Codex session:
+
+```bash
+codex plugin marketplace add /absolute/path/to/cairnkit
+codex plugin add cairnkit@cairnkit
+```
+
+In a project, invoke `$cairnkit:cairnkit` with an initialization, workflow, or status request. The
+skill checks for `cairn` before it drives the engine. Installed Codex dispatches each role as a
+fresh generic worker with the complete bundled mandate; that worker inherits its parent sandbox
+and the run stops if the stage requires writes it cannot make. Optional `.codex/agents/` profiles
+only support development of this repository.
 
 ---
 
@@ -220,15 +269,15 @@ running one `/flow-run` confirms it.
 
 ```
 config show
-state init --run-id <id> | show | resume | advance | set-stage <S> | set-path-mode <full|lite|single>
+state init --run-id <id> | new --run-id <id> | show | resume | advance | set-stage <S> | set-path-mode <full|lite|single|tooling>
 state approve-clarify | fail --stage <BUILD_VERIFY|E2E_VERIFY> | unblock
 gate check --stage <S>
-intent classify --text "<req>" | --input <file>
+intent classify --input <file>                     # diagnostic hint; plugin routing uses the model
 kb build-index | query --stage <S> --budget <N> [--domain <d>] | validate <file>
 kb extract --from <run-dir> | touch --from <run-dir>
 lifecycle promote | decay
 lint [--fix]
-kbrepo pull | push --message <m> | promote --id <id> --to <L1|L2> | stage-conflict --id <id> --file <f>
+kbrepo init | sync-in | sync-out | pull | push --message <m> | promote --id <id> --to <L1|L2> | stage-conflict --id <id> --file <f>
 knowledge stats
 notify --event <e> [--detail <d>] [--channel feishu]
 import init | show | advance

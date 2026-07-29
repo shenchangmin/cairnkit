@@ -1,6 +1,9 @@
 //! The state machine (mirrors Python `cairnkit.state`).
 
-use crate::config::{init_state, load_state, save_state, Config, State};
+use crate::config::{
+    ensure_valid_run_id, init_state, initial_state, load_state, reserve_run_dir, save_state,
+    Config, State,
+};
 use crate::errors::{usage, CairnError, Result};
 use crate::{gate, stages};
 use chrono::Local;
@@ -146,18 +149,25 @@ pub fn new_run(
     run_id: &str,
     force: bool,
 ) -> Result<(State, Option<PathBuf>)> {
+    let archive_timestamp = Local::now().format("%Y%m%dT%H%M%S").to_string();
+    new_run_at(state_path, config, run_id, force, &archive_timestamp)
+}
+
+fn new_run_at(
+    state_path: &Path,
+    config: &Config,
+    run_id: &str,
+    force: bool,
+    archive_timestamp: &str,
+) -> Result<(State, Option<PathBuf>)> {
+    // Validate before any archive rename so invalid user input cannot move the current STATE.
+    ensure_valid_run_id(run_id)?;
     if !state_path.exists() {
         return Ok((init_state(config, run_id)?, None));
     }
     match load_state(state_path) {
         Ok(old) if old.stage == "DONE" => {
-            // Ordering is deliberate: archive (rename STATE.yaml away) *before*
-            // init writes a fresh one. If init then fails, STATE.yaml is briefly
-            // absent, but the archive is an intact, recoverable copy — we never
-            // destroy the only copy. The archive is the recovery point. This same
-            // archive-then-init ordering applies to the force and corrupt branches.
-            let archive = archive_state(state_path, &old.run_id)?;
-            Ok((init_state(config, run_id)?, Some(archive)))
+            replace_run(state_path, config, run_id, &old.run_id, archive_timestamp)
         }
         Ok(old) => {
             if !force {
@@ -166,33 +176,81 @@ pub fn new_run(
                     old.run_id, old.stage
                 )));
             }
-            let archive = archive_state(state_path, &old.run_id)?;
-            Ok((init_state(config, run_id)?, Some(archive)))
+            replace_run(state_path, config, run_id, &old.run_id, archive_timestamp)
         }
         Err(CairnError::StateCorrupt(_)) => {
             // Do not block a fresh start on a corrupt file (product instruction).
-            let archive = archive_state(state_path, "unknown")?;
-            Ok((init_state(config, run_id)?, Some(archive)))
+            replace_run(state_path, config, run_id, "unknown", archive_timestamp)
         }
         Err(e) => Err(e),
     }
 }
 
-/// Rename an existing STATE.yaml to a colon-free, timestamped sibling. Never overwrites.
-fn archive_state(state_path: &Path, old_run_id: &str) -> Result<PathBuf> {
-    // Note: `old_run_id` comes from the run's own STATE; a `/` in it would steer
-    // the archive into a sibling dir. Run ids are engine-minted and slash-free in
-    // practice, so no sanitization is added here.
-    let ts = Local::now().format("%Y%m%dT%H%M%S").to_string();
-    let target = state_path.with_file_name(format!("STATE.{old_run_id}.{ts}.yaml"));
-    if target.exists() {
-        return Err(usage(format!(
-            "archive target {} already exists; not clobbering.",
-            target.display()
-        )));
+fn replace_run(
+    state_path: &Path,
+    config: &Config,
+    run_id: &str,
+    old_run_id: &str,
+    archive_timestamp: &str,
+) -> Result<(State, Option<PathBuf>)> {
+    let fresh = initial_state(run_id)?;
+    let run_dir = reserve_run_dir(config, run_id)?;
+    let archive = match archive_state(state_path, old_run_id, archive_timestamp) {
+        Ok(archive) => archive,
+        Err(error) => {
+            let _ = std::fs::remove_dir(&run_dir);
+            return Err(error);
+        }
+    };
+    if let Err(error) = save_state(state_path, &fresh) {
+        let restored = link_then_unlink(&archive, state_path);
+        let _ = std::fs::remove_dir(&run_dir);
+        if let Err(restore_error) = restored {
+            return Err(usage(format!(
+                "failed to start new run: {}; previous STATE remains at {} because restoration also failed: {restore_error}",
+                error.message(),
+                archive.display()
+            )));
+        }
+        return Err(error);
     }
-    std::fs::rename(state_path, &target)?;
+    Ok((fresh, Some(archive)))
+}
+
+/// Rename an existing STATE.yaml to a colon-free, timestamped sibling. Never overwrites.
+fn archive_state(state_path: &Path, old_run_id: &str, timestamp: &str) -> Result<PathBuf> {
+    // `load_state` validates persisted run IDs before this path is constructed. The only
+    // non-state sentinel supplied here is the fixed, safe string "unknown".
+    let target = state_path.with_file_name(format!("STATE.{old_run_id}.{timestamp}.yaml"));
+    match std::fs::symlink_metadata(state_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(usage(format!(
+                "STATE source {} must be a regular non-symlink file",
+                state_path.display()
+            )))
+        }
+        Ok(_) => {}
+        Err(error) => return Err(error.into()),
+    }
+    if let Err(error) = link_then_unlink(state_path, &target) {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(usage(format!(
+                "archive target {} already exists; not clobbering.",
+                target.display()
+            )));
+        }
+        return Err(error.into());
+    }
     Ok(target)
+}
+
+fn link_then_unlink(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(source, destination)?;
+    if let Err(error) = std::fs::remove_file(source) {
+        let _ = std::fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -212,6 +270,7 @@ mod tests {
             }],
             root: root.to_path_buf(),
             knowledge_root: root.join("kb"),
+            knowledge_root_relative: PathBuf::from("kb"),
             knowledge_repo_url: None,
             knowledge_repo_local: None,
             notify_webhook_env: None,
@@ -309,18 +368,42 @@ mod tests {
         seed_state(&c, "old", "DONE");
         let before = std::fs::read_to_string(c.state_path()).unwrap();
 
-        // Pre-create every possible archive target for this second so rename collides.
-        let ts = Local::now().format("%Y%m%dT%H%M%S").to_string();
+        // Inject a fixed timestamp so the collision cannot race a wall-clock second boundary.
+        let ts = "20260728T120000";
         let target = c
             .state_path()
             .with_file_name(format!("STATE.old.{ts}.yaml"));
         std::fs::write(&target, "occupied").unwrap();
 
-        let err = new_run(&c.state_path(), &c, "r2", false).unwrap_err();
+        let err = new_run_at(&c.state_path(), &c, "r2", false, ts).unwrap_err();
         assert_eq!(err.code(), 2);
         // Original STATE not renamed/lost; pre-existing archive not clobbered.
         assert_eq!(std::fs::read_to_string(c.state_path()).unwrap(), before);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "occupied");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_run_archive_never_replaces_a_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let d = tempdir().unwrap();
+        let c = test_config(d.path());
+        seed_state(&c, "old", "DONE");
+        let before = std::fs::read_to_string(c.state_path()).unwrap();
+        let ts = "20260728T120001";
+        let target = c
+            .state_path()
+            .with_file_name(format!("STATE.old.{ts}.yaml"));
+        symlink("missing-state", &target).unwrap();
+
+        let err = new_run_at(&c.state_path(), &c, "r2", false, ts).unwrap_err();
+        assert_eq!(err.code(), 2);
+        assert_eq!(std::fs::read_to_string(c.state_path()).unwrap(), before);
+        assert!(std::fs::symlink_metadata(target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[test]

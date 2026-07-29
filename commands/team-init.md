@@ -14,7 +14,7 @@ Set up cairnkit for the current project.
 
 2. **Gather minimal config:**
    - `project`: default to the directory name; confirm with the user.
-   - `domain`: optional (used by business-knowledge layers in later batches); default `null`.
+   - `domain`: optional; when set, it scopes business-knowledge queries. Default `null`.
 
 3. **Write `cairnkit.yaml`** at the project root (single-repo default):
    ```yaml
@@ -24,12 +24,14 @@ Set up cairnkit for the current project.
      - name: <name>
        path: .
    ```
-   > Multi-repo (`repos[]` with several entries), the knowledge-repo URL, notification
-   > webhook, and budgets are added in later batches. B1 only needs the block above.
+   > This is the smallest valid configuration. Add multiple `repos` entries, a normalized
+   > project-local `knowledge_root`, an independent `knowledge_repo.local` checkout, or optional
+   > notification settings only when the project needs them.
 
-4. **Git degradation:** if this directory is not a Git repo, that is fine for B1 —
-   cairnkit runs in pure-local mode (no knowledge repo is connected yet). Do not error.
+4. **Git degradation:** the host project need not be a Git repo; cairnkit runs in project-local
+   mode. System Git is required only when an independent shared `knowledge_repo.local` checkout is
+   configured. Do not error merely because the host project itself has no `.git` directory.
 
 5. **Verify:** run `cairn --root . config show`. Exit `0` with `has_run: false`
    is the expected, healthy result (config valid; no run started yet). Tell the user
-   `/flow-run` is ready.
+   the `flow-run` entrypoint is ready.

@@ -1,0 +1,20 @@
+{
+  "name": "cairnkit",
+  "interface": {
+    "displayName": "cairnkit"
+  },
+  "plugins": [
+    {
+      "name": "cairnkit",
+      "source": {
+        "source": "local",
+        "path": "./plugins/cairnkit"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

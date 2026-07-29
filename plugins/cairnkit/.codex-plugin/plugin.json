@@ -1,0 +1,26 @@
+{
+  "name": "cairnkit",
+  "version": "0.1.0",
+  "description": "A knowledge-precipitation delivery harness for Codex projects.",
+  "author": {
+    "name": "shenchangmin"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/shenchangmin/cairnkit",
+  "repository": "https://github.com/shenchangmin/cairnkit",
+  "keywords": ["workflow", "orchestration", "knowledge-base", "state-machine"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "cairnkit",
+    "shortDescription": "Knowledge-precipitation delivery workflow.",
+    "longDescription": "A disciplined, state-machine-driven delivery workflow that captures durable learning and matures it through reuse.",
+    "developerName": "shenchangmin",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write", "Interactive"],
+    "defaultPrompt": [
+      "Initialize cairnkit for this project.",
+      "Run cairnkit for my current feature request.",
+      "Show the current cairnkit workflow status."
+    ]
+  }
+}

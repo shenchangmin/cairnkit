@@ -13,8 +13,12 @@ it only writes a proposal for later human review.
 2. Simulate the improved behavior in context (what would the agent/rule have needed?).
 3. Write the analysis + concrete suggested change, then record it:
    `cairn --root . evolve propose --id <slug> --file <analysis.md>`
-4. `cairn --root . notify --event arch_review --detail "evolve proposal <slug>"`.
 
-The proposal lands in `docs/workflows/evolve-log/pending/`. Apply it only via `/evolve:apply`.
+Do not send a notification or any other external message unless the user separately identifies
+the target and explicitly requests it in this interaction. Recording the local proposal does not
+authorize a webhook or channel message.
+
+The proposal lands in `docs/workflows/evolve-log/pending/`. Apply it only via the guarded
+`evolve-apply` entrypoint.
 
 The issue to analyze: $ARGUMENTS

@@ -2,7 +2,7 @@
 name = "cairnkit"
 version = "0.1.0"
 edition = "2021"
-description = "A knowledge-precipitation harness for Claude Code — the deterministic core (Rust, single binary, zero runtime deps)."
+description = "A knowledge-precipitation harness for Claude Code and Codex — a single Rust binary; Git is only needed for shared-repo operations."
 authors = ["shenchangmin"]
 license = "MIT"
 

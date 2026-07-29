@@ -19,3 +19,5 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test --all-targets
+      - name: Codex plugin contract tests
+        run: python3 -m unittest tests.test_codex_plugin -v

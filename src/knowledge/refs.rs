@@ -1,7 +1,8 @@
 //! Reference-tracking closed loop (M6) — the engine of maturity.
 
+use crate::errors::{usage, Result};
 use crate::knowledge::index::iter_entries;
-use crate::knowledge::model::save_entry;
+use crate::knowledge::model::FileTransaction;
 use chrono::Local;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -179,45 +180,69 @@ fn warn_if_dropped(saw_id_marker: bool, yielded: usize) {
     }
 }
 
-pub fn collect_references(run_dir: &Path) -> Vec<String> {
+pub fn collect_references(run_dir: &Path) -> Result<Vec<String>> {
     let mut ids = Vec::new();
-    if !run_dir.exists() {
-        return ids;
+    let mut files = Vec::new();
+    for item in std::fs::read_dir(run_dir)? {
+        let path = item?.path();
+        if !path
+            .extension()
+            .map(|extension| extension == "md")
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
+            usage(format!(
+                "cannot inspect knowledge reference source {}: {error}",
+                path.display()
+            ))
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(usage(format!(
+                "refusing to read symlinked knowledge reference source {}",
+                path.display()
+            )));
+        }
+        if !metadata.is_file() {
+            return Err(usage(format!(
+                "knowledge reference source {} must be a regular file",
+                path.display()
+            )));
+        }
+        files.push(path);
     }
-    let mut files: Vec<_> = std::fs::read_dir(run_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().map(|x| x == "md").unwrap_or(false))
-        .collect();
     files.sort();
     for path in files {
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            // legacy JSON path (Shape C) — unchanged.
-            for blob in top_level_json_objects(&text) {
-                if let Ok(v) = serde_json::from_str::<Value>(&blob) {
-                    ids_in(&v, &mut ids);
-                }
+        let text = std::fs::read_to_string(&path).map_err(|error| {
+            usage(format!(
+                "cannot read knowledge reference source {}: {error}",
+                path.display()
+            ))
+        })?;
+        // legacy JSON path (Shape C) — unchanged.
+        for blob in top_level_json_objects(&text) {
+            if let Ok(v) = serde_json::from_str::<Value>(&blob) {
+                ids_in(&v, &mut ids);
             }
-            // scoped structural path for YAML/markdown shapes (A/B/E).
-            ids.extend(ids_from_reference_blocks(&text));
         }
+        // scoped structural path for YAML/markdown shapes (A/B/E).
+        ids.extend(ids_from_reference_blocks(&text));
     }
-    ids
+    Ok(ids)
 }
 
-pub fn touch(kb_root: &Path, run_dir: &Path, project: &str, today: Option<&str>) -> Value {
+pub fn touch(kb_root: &Path, run_dir: &Path, project: &str, today: Option<&str>) -> Result<Value> {
     let today = today
         .map(String::from)
         .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
-    let referenced = collect_references(run_dir);
+    let referenced = collect_references(run_dir)?;
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     for id in &referenced {
         *counts.entry(id.clone()).or_insert(0) += 1;
     }
 
-    let mut updated = Vec::new();
+    let mut changes = Vec::new();
     let entries = iter_entries(kb_root);
     for (id, n) in &counts {
         if let Some(entry) = entries.iter().find(|e| &e.id == id) {
@@ -228,20 +253,35 @@ pub fn touch(kb_root: &Path, run_dir: &Path, project: &str, today: Option<&str>)
                 }
                 new.evidence.last_referenced = Some(today.clone());
                 new.evidence.ref_count += n;
-                if save_entry(path, &new).is_ok() {
-                    updated.push(id.clone());
-                }
+                changes.push((id.clone(), path.clone(), new));
             }
         }
     }
-    let unknown: Vec<&String> = counts.keys().filter(|k| !updated.contains(k)).collect();
-    json!({"referenced": referenced, "updated": updated, "unknown": unknown})
+    let planned_ids = changes
+        .iter()
+        .map(|(id, _, _)| id.clone())
+        .collect::<Vec<_>>();
+    let unknown = counts
+        .keys()
+        .filter(|id| !planned_ids.contains(id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut transaction = FileTransaction::new();
+    let result = (|| -> Result<Value> {
+        let mut updated = Vec::new();
+        for (id, path, entry) in changes {
+            transaction.write_entry(&path, &entry)?;
+            updated.push(id);
+        }
+        Ok(json!({"referenced": referenced, "updated": updated, "unknown": unknown}))
+    })();
+    transaction.finish(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::knowledge::model::{load_entry, Entry, Evidence};
+    use crate::knowledge::model::{load_entry, save_entry, Entry, Evidence};
     use tempfile::tempdir;
 
     /// Seed a draft entry on disk so it has a `path` (touch only updates path-bearing entries).
@@ -292,7 +332,7 @@ mod tests {
             "## knowledgeReferences\n\n```yaml\nknowledgeReferences:\n  - id: TK-DOG-1\n    title: \"a: b\"\n    usedIn: \"x: y\"\nnotes: trailing note with a colon: here\n```\n",
         );
 
-        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28"));
+        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28")).unwrap();
         let updated = res["updated"].as_array().unwrap();
         assert!(updated.iter().any(|v| v == "TK-DOG-1"));
         // no spurious id scraped from the colon-bearing title/usedIn/notes.
@@ -311,7 +351,7 @@ mod tests {
             "```yaml\nknowledgeReferences:\n  - id: TK-DOG-1\n  - id: \"BK-DOG-2\"\n```\n",
         );
 
-        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28"));
+        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28")).unwrap();
         let updated = res["updated"].as_array().unwrap();
         assert!(updated.iter().any(|v| v == "TK-DOG-1"));
         assert!(updated.iter().any(|v| v == "BK-DOG-2"));
@@ -329,7 +369,7 @@ mod tests {
             "## knowledgeReferences\n\n- TK-DOG-1 (note text with a colon: here)\n",
         );
 
-        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28"));
+        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28")).unwrap();
         assert!(res["updated"]
             .as_array()
             .unwrap()
@@ -365,7 +405,7 @@ mod tests {
              - **TK-DOG-9** — a sibling prose bullet under a separate heading\n",
         );
 
-        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28"));
+        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28")).unwrap();
         let referenced: Vec<&str> = res["referenced"]
             .as_array()
             .unwrap()
@@ -385,7 +425,7 @@ mod tests {
         seed_entry(kb.path(), "TK-X");
         write_run_file(run.path(), "05-implement.md", &["TK-X"]);
 
-        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28"));
+        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28")).unwrap();
 
         let updated = res["updated"].as_array().unwrap();
         assert!(updated.iter().any(|v| v == "TK-X"));
@@ -407,7 +447,7 @@ mod tests {
         let run = tempdir().unwrap();
         write_run_file(run.path(), "05-implement.md", &["TK-NOPE"]);
 
-        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28"));
+        let res = touch(kb.path(), run.path(), "proj", Some("2026-06-28")).unwrap();
 
         assert!(res["unknown"]
             .as_array()
@@ -430,7 +470,7 @@ mod tests {
         write_run_file(run.path(), "a.md", &["TK-X"]);
         write_run_file(run.path(), "b.md", &["TK-X"]);
 
-        touch(kb.path(), run.path(), "proj", Some("2026-06-28"));
+        touch(kb.path(), run.path(), "proj", Some("2026-06-28")).unwrap();
 
         let reloaded = load_entry(&kb.path().join("tech-wiki").join("TK-X.md")).unwrap();
         assert_eq!(reloaded.evidence.ref_count, 2);
