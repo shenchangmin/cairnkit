@@ -1,7 +1,9 @@
 //! Knowledge maturity lifecycle (M6): promotion, decay, layer judging.
 
+use crate::errors::Result;
 use crate::knowledge::index::iter_entries;
-use crate::knowledge::model::{save_entry, Entry};
+use crate::knowledge::model::{Entry, FileTransaction};
+use crate::knowledge::schema;
 use chrono::{Local, NaiveDate};
 
 const PROVEN_DECAY_MONTHS: f64 = 12.0;
@@ -76,25 +78,33 @@ pub fn judge_layer(entry: &Entry) -> &'static str {
     }
 }
 
-fn apply_repo(kb_root: &std::path::Path, f: impl Fn(&Entry) -> Entry) -> Vec<String> {
-    let mut changed = Vec::new();
+fn apply_repo(kb_root: &std::path::Path, f: impl Fn(&Entry) -> Entry) -> Result<Vec<String>> {
+    let mut changes = Vec::new();
     for entry in iter_entries(kb_root) {
+        schema::validate(&entry)?;
         let new = f(&entry);
         if new.maturity != entry.maturity {
             if let Some(p) = &entry.path {
-                if save_entry(p, &new).is_ok() {
-                    changed.push(entry.id.clone());
-                }
+                changes.push((entry.id.clone(), p.clone(), new));
             }
         }
     }
-    changed
+    let mut transaction = FileTransaction::new();
+    let result = (|| -> Result<Vec<String>> {
+        let mut changed = Vec::new();
+        for (id, path, entry) in changes {
+            transaction.write_entry(&path, &entry)?;
+            changed.push(id);
+        }
+        Ok(changed)
+    })();
+    transaction.finish(result)
 }
 
-pub fn promote_repo(kb_root: &std::path::Path) -> Vec<String> {
+pub fn promote_repo(kb_root: &std::path::Path) -> Result<Vec<String>> {
     apply_repo(kb_root, |e| promote(e, None))
 }
-pub fn decay_repo(kb_root: &std::path::Path) -> Vec<String> {
+pub fn decay_repo(kb_root: &std::path::Path) -> Result<Vec<String>> {
     apply_repo(kb_root, |e| decay(e, None))
 }
 

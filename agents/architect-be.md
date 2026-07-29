@@ -2,9 +2,8 @@
 name: architect-be
 description: >-
   Backend architecture role for the ARCHITECT_BACKEND stage. Turns the product analysis into
-  a backend design artifact (modules, interfaces, data flow). B1-minimal: the knowledge-query
-  and knowledgeReferences loop is added in B3.
-tools: Read, Grep, Glob, Write
+  a backend design artifact (modules, interfaces, data flow) and records the knowledge it used.
+tools: Read, Grep, Glob, Bash, Write
 ---
 
 # architect-be (role agent)

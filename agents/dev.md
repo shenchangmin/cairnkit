@@ -21,8 +21,10 @@ Run `cairn --root . kb query --stage IMPLEMENT --budget 300`; apply relevant
 guidelines/pitfalls; record a `knowledgeReferences` block in the summary.
 
 ## Task
-Read the design artifacts (`03-arch.md`, and `04-arch-fe.md` if present). Implement the change
-in the codebase. Then write `docs/workflows/<run-id>/05-implement.md`:
+Use the path mode supplied in the dispatch context. When the path mode is `single`, implement from
+the original user request and the repository's current behavior; do not require `03-arch.md` or
+invent a missing design. For every other path mode, read `03-arch.md` and `04-arch-fe.md` if
+present, then implement the approved design. Write `docs/workflows/<run-id>/05-implement.md`:
 1. **What changed** — files touched and why (trace each to a requirement/design point).
 2. **Deviations** (if any) from the design and why they were unavoidable.
 3. **How to verify** — build/test commands.

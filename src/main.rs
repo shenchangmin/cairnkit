@@ -146,6 +146,8 @@ enum LifecycleCmd {
 enum KbrepoCmd {
     Init,
     Pull,
+    SyncIn,
+    SyncOut,
     Push {
         #[arg(long)]
         message: String,
@@ -245,17 +247,21 @@ fn run(cli: Cli) -> Result<i32> {
         Top::Kb(kc) => return kb_cmd(root, kc),
         Top::Lifecycle(lc) => {
             let c = config::load_config(root)?;
+            c.ensure_knowledge_root_write_safe()?;
             match lc {
                 LifecycleCmd::Promote => {
-                    emit(json!({"promoted": lifecycle::promote_repo(&c.knowledge_root)}))
+                    emit(json!({"promoted": lifecycle::promote_repo(&c.knowledge_root)?}))
                 }
                 LifecycleCmd::Decay => {
-                    emit(json!({"decayed": lifecycle::decay_repo(&c.knowledge_root)}))
+                    emit(json!({"decayed": lifecycle::decay_repo(&c.knowledge_root)?}))
                 }
             }
         }
         Top::Lint { fix } => {
             let c = config::load_config(root)?;
+            if fix {
+                c.ensure_knowledge_root_write_safe()?;
+            }
             let r = lint::lint(&c.knowledge_root, fix, None)?;
             emit(json!({
                 "clean": r.clean(), "orphans": r.orphans, "stale": r.stale,
@@ -309,7 +315,7 @@ fn state_cmd(root: &Path, sc: StateCmd) -> Result<i32> {
         StateCmd::Init { run_id } => {
             if sp.exists() {
                 return Err(usage(
-                    "A run already exists (.cairnkit/STATE.yaml). Resume with /flow-run or remove the file to start over.",
+                    "A run already exists (.cairnkit/STATE.yaml). Resume with the flow-run entrypoint or use `state new` to start over safely.",
                 ));
             }
             emit_state(&config::init_state(&c, &run_id)?);
@@ -340,6 +346,7 @@ fn kb_cmd(root: &Path, kc: KbCmd) -> Result<i32> {
     let c = config::load_config(root)?;
     match kc {
         KbCmd::BuildIndex => {
+            c.ensure_knowledge_root_write_safe()?;
             let stats = index::build_index(&c.knowledge_root)?;
             emit(serde_json::to_value(stats).unwrap());
         }
@@ -360,31 +367,63 @@ fn kb_cmd(root: &Path, kc: KbCmd) -> Result<i32> {
             schema::validate(&model::load_entry(&file)?)?;
             emit(json!({"ok": true, "file": file.to_string_lossy()}));
         }
-        KbCmd::Extract { from } => emit(extract_gate::extract_from_run(&from, &c.knowledge_root)),
-        KbCmd::Touch { from } => emit(refs::touch(&c.knowledge_root, &from, &c.project, None)),
+        KbCmd::Extract { from } => {
+            c.ensure_knowledge_root_write_safe()?;
+            let from = config::validate_project_input_directory(&c.root, &from)?;
+            emit(extract_gate::extract_from_run(&from, &c.knowledge_root)?);
+        }
+        KbCmd::Touch { from } => {
+            c.ensure_knowledge_root_write_safe()?;
+            let from = config::validate_project_input_directory(&c.root, &from)?;
+            emit(refs::touch(&c.knowledge_root, &from, &c.project, None)?);
+        }
     }
     Ok(0)
 }
 
 fn kbrepo_cmd(root: &Path, kc: KbrepoCmd) -> Result<i32> {
     let c = config::load_config(root)?;
-    let repo = kbrepo_path(&c)?;
     match kc {
         KbrepoCmd::Init => {
+            let repo = kbrepo_path(&c)?;
             kbrepo::init_repo(&repo)?;
             emit(
                 json!({"initialized": repo.to_string_lossy(), "is_git_repo": kbrepo::is_git_repo(&repo)}),
             );
         }
-        KbrepoCmd::Pull => emit(kbrepo::pull(&repo)),
-        KbrepoCmd::Push { message } => emit(kbrepo::push(&repo, &message)?),
+        KbrepoCmd::Pull => emit(kbrepo::pull(&kbrepo_path(&c)?)?),
+        KbrepoCmd::SyncIn => match c.knowledge_repo_local.clone() {
+            Some(repo) => {
+                c.ensure_knowledge_root_write_safe()?;
+                emit(kbrepo::sync_in(&repo, &c.knowledge_root, &c.project)?);
+            }
+            None => emit(json!({
+                "configured": false,
+                "pull": {"pulled": false, "reason": "no knowledge_repo.local configured"},
+                "copied": [], "merged": [], "unchanged": [], "conflicts": [],
+            })),
+        },
+        KbrepoCmd::SyncOut => match c.knowledge_repo_local.clone() {
+            Some(repo) => {
+                c.ensure_knowledge_root_write_safe()?;
+                emit(kbrepo::sync_out(&repo, &c.knowledge_root, &c.project)?);
+            }
+            None => emit(json!({
+                "configured": false,
+                "copied": [], "merged": [], "unchanged": [], "conflicts": [],
+                "committed": false, "pushed": false,
+            })),
+        },
+        KbrepoCmd::Push { message } => emit(kbrepo::push(&kbrepo_path(&c)?, &message)?),
         KbrepoCmd::Promote { id, to } => {
+            let repo = kbrepo_path(&c)?;
             let dest = kbrepo::promote_entry(&repo, &id, &to)?;
             emit(
                 json!({"promoted": id, "to": to, "path": dest.strip_prefix(&repo).unwrap_or(&dest).to_string_lossy()}),
             );
         }
         KbrepoCmd::StageConflict { id, file } => {
+            let repo = kbrepo_path(&c)?;
             let body = std::fs::read_to_string(&file)?;
             let path = kbrepo::stage_conflict(&repo, &id, &body, None)?;
             emit(json!({"staged": path.strip_prefix(&repo).unwrap_or(&path).to_string_lossy()}));

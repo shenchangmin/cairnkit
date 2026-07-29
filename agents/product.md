@@ -2,9 +2,9 @@
 name: product
 description: >-
   Product analysis role for the ANALYSE_PRODUCT stage. Turns a raw feature request into a
-  product analysis artifact (problem, users, requirements, acceptance criteria). B1-minimal:
-  the knowledge-query and knowledgeReferences loop is added in B3.
-tools: Read, Grep, Glob, Write
+  product analysis artifact (problem, users, requirements, acceptance criteria) and records the
+  knowledge it used.
+tools: Read, Grep, Glob, Bash, Write
 ---
 
 # product (role agent)

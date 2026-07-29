@@ -38,7 +38,7 @@ pub fn check(next_stage: &str, state: &State, config: &Config) -> GateResult {
             return ok("ok");
         }
         return fail(
-            "cairnkit.yaml missing — run /team-init first.".to_string(),
+            "cairnkit.yaml missing — use the team-init entrypoint first.".to_string(),
             vec!["cairnkit.yaml".to_string()],
         );
     }
@@ -54,11 +54,30 @@ pub fn check(next_stage: &str, state: &State, config: &Config) -> GateResult {
     }
 
     if let Some(produced) = stages::stage_artifact(current) {
-        let path = config.run_dir(&state.run_id).join(produced);
-        let empty = std::fs::metadata(&path)
-            .map(|m| m.len() == 0)
-            .unwrap_or(true);
-        if empty {
+        let run_dir = match crate::config::validate_fixed_directory_chain(
+            &config.root,
+            std::path::Path::new("docs/workflows")
+                .join(&state.run_id)
+                .as_path(),
+        ) {
+            Ok(path) => path,
+            Err(error) => {
+                return fail(
+                    format!(
+                        "Cannot leave {current}: its run directory is missing or unsafe: {}",
+                        error.message()
+                    ),
+                    vec![],
+                )
+            }
+        };
+        let path = run_dir.join(produced);
+        let valid = std::fs::symlink_metadata(&path)
+            .map(|metadata| {
+                metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() > 0
+            })
+            .unwrap_or(false);
+        if !valid {
             let rel = path
                 .strip_prefix(&config.root)
                 .unwrap_or(&path)
@@ -66,6 +85,65 @@ pub fn check(next_stage: &str, state: &State, config: &Config) -> GateResult {
                 .to_string();
             return fail(
                 format!("Cannot leave {current}: its artifact is missing/empty: {rel}"),
+                vec![rel],
+            );
+        }
+    }
+
+    if current == "ARCHIVE" {
+        let run_dir = match crate::config::validate_fixed_directory_chain(
+            &config.root,
+            std::path::Path::new("docs/workflows")
+                .join(&state.run_id)
+                .as_path(),
+        ) {
+            Ok(path) => path,
+            Err(error) => {
+                return fail(
+                    format!(
+                        "Cannot leave ARCHIVE: its run directory is missing or unsafe: {}",
+                        error.message()
+                    ),
+                    vec![],
+                )
+            }
+        };
+        let path = run_dir.join(crate::knowledge::extract_gate::CANDIDATES_FILE);
+        let rel = path
+            .strip_prefix(&config.root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+        let regular = std::fs::symlink_metadata(&path)
+            .map(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+            .unwrap_or(false);
+        if !regular {
+            return fail(
+                format!(
+                    "Cannot leave ARCHIVE: required knowledge candidate list is not a regular file: {rel}"
+                ),
+                vec![rel],
+            );
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => {
+                return fail(
+                    format!(
+                        "Cannot leave ARCHIVE: required knowledge candidate list is missing/unreadable: {rel}"
+                    ),
+                    vec![rel],
+                )
+            }
+        };
+        let is_list = serde_json::from_str::<serde_json::Value>(&text)
+            .map(|value| value.is_array())
+            .unwrap_or(false);
+        if !is_list {
+            return fail(
+                format!(
+                    "Cannot leave ARCHIVE: {rel} must be a valid JSON list (use [] when nothing is durable)"
+                ),
                 vec![rel],
             );
         }
